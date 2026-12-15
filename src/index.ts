@@ -615,10 +615,11 @@ server.tool(
   {
     pr_url: z.string().describe("Full GitHub PR URL, e.g. https://github.com/owner/repo/pull/123"),
     verify_json: z.string().optional().describe("Path to a prior `greenlight verify --json` report to include the honest red-green test delta. The pack never runs suites itself."),
+    proof_dir: z.string().optional().describe("Optional path to a repo checkout or `.code-proof/breeze` directory to include formal-check receipts with explicit encoding limits."),
   },
-  async ({ pr_url, verify_json }) => {
+  async ({ pr_url, verify_json, proof_dir }) => {
     try {
-      const pack = await buildEvidencePack(pr_url, { verifyJsonPath: verify_json });
+      const pack = await buildEvidencePack(pr_url, { verifyJsonPath: verify_json, proofDir: proof_dir });
       return { content: [{ type: "text" as const, text: pack.markdown }] };
     } catch (err) {
       return text({ error: err instanceof Error ? err.message : String(err) });

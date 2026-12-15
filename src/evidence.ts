@@ -16,7 +16,8 @@ import { triagePr, type CiTriageResult } from "./ci-triage.js";
 import { triageReview as defaultTriageReview, type ReviewTriageResult } from "./review-triage.js";
 import { fetchProtocolState, type ProtocolFetchResult } from "./protocol-fetch.js";
 import type { VerifyResult } from "./verify.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createRequire } from "node:module";
 
 const GREENLIGHT_VERSION: string = (() => {
@@ -76,8 +77,102 @@ export interface EvidencePack {
   json: Record<string, unknown>;
 }
 
+export interface CodeProofReceipt {
+  name: string;
+  lane: "breeze";
+  entryFunction: string | null;
+  sourceSha256: string | null;
+  frozenHash: string | null;
+  claimedOutcome: string | null;
+  difftest: { agreed: number; disagreed: number } | null;
+  limits: string[];
+}
+
+function parseSingleBreezeRun(runDir: string): CodeProofReceipt | null {
+  const inputPath = join(runDir, "INPUT.md");
+  const ledgerPath = existsSync(join(runDir, "LEDGER.md"))
+    ? join(runDir, "LEDGER.md")
+    : existsSync(join(runDir, "LEDGER_wp.md"))
+      ? join(runDir, "LEDGER_wp.md")
+      : join(runDir, "LEDGER_sc.md");
+  const reportPath = join(runDir, "REPORT.md");
+  if (!existsSync(inputPath) && !existsSync(ledgerPath) && !existsSync(reportPath)) {
+    return null;
+  }
+
+  let entryFunction: string | null = null;
+  let sourceSha256: string | null = null;
+  if (existsSync(inputPath)) {
+    const txt = readFileSync(inputPath, "utf8");
+    const mEntry = txt.match(/(?:entry\s*function|function)\s*\**\s*[:=]\s*`?([^\n`]+)`?/i);
+    if (mEntry) entryFunction = mEntry[1].trim();
+    const mSha = txt.match(/sha-?256\s*\**\s*[:=]\s*`?([0-9a-fA-F]{64})`?/i);
+    if (mSha) sourceSha256 = mSha[1].toLowerCase();
+  }
+
+  let frozenHash: string | null = null;
+  const limits: string[] = [];
+  if (existsSync(ledgerPath)) {
+    const txt = readFileSync(ledgerPath, "utf8");
+    const hashes = [...txt.matchAll(/^\s*frozen:\s*([0-9a-fA-F]{64})\b/gm)];
+    if (hashes.length > 0) frozenHash = hashes[hashes.length - 1][1].toLowerCase();
+    for (const line of txt.split("\n")) {
+      const s = line.trim();
+      if (!s.startsWith("|") || s.startsWith("|---")) continue;
+      const cells = s.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      if (cells.length < 2) continue;
+      const cls = cells[1].replace(/`/g, "").trim().toLowerCase();
+      if (cls === "under" || cls === "divergent") {
+        const construct = cells[0].replace(/`/g, "").trim();
+        const detail = cells[2] ? ` (${cells[2]})` : "";
+        limits.push(`${cls}: ${construct}${detail}`.slice(0, 200));
+      }
+    }
+  }
+
+  let claimedOutcome: string | null = null;
+  let difftest: { agreed: number; disagreed: number } | null = null;
+  if (existsSync(reportPath)) {
+    const txt = readFileSync(reportPath, "utf8");
+    const mHead = txt.match(/^#\s+.*?breeze lane:\s*(.+)$/im);
+    if (mHead) claimedOutcome = mHead[1].trim();
+    const mDiff = txt.match(/agreed\s*=\s*(\d+).*?disagreed\s*=\s*(\d+)/i);
+    if (mDiff) difftest = { agreed: Number(mDiff[1]), disagreed: Number(mDiff[2]) };
+  }
+
+  return {
+    name: basename(runDir),
+    lane: "breeze",
+    entryFunction,
+    sourceSha256,
+    frozenHash,
+    claimedOutcome,
+    difftest,
+    limits,
+  };
+}
+
+export function readCodeProofReceipts(proofDir: string): CodeProofReceipt[] | null {
+  try {
+    if (!existsSync(proofDir) || !statSync(proofDir).isDirectory()) return null;
+    const single = parseSingleBreezeRun(proofDir);
+    if (single) return [single];
+
+    const breezeSub = join(proofDir, ".code-proof", "breeze");
+    const scanRoot = existsSync(breezeSub) && statSync(breezeSub).isDirectory() ? breezeSub : proofDir;
+    const entries = readdirSync(scanRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => parseSingleBreezeRun(join(scanRoot, d.name)))
+      .filter((r): r is CodeProofReceipt => r !== null);
+    return entries;
+  } catch {
+    return null;
+  }
+}
+
 export interface EvidenceOptions {
   verifyJsonPath?: string;
+  proofDir?: string;
   deps?: EvidenceDeps;
   now?: Date;
 }
@@ -263,6 +358,32 @@ export async function buildEvidencePack(prUrl: string, opts: EvidenceOptions = {
   lines.push(verifySection);
   lines.push("");
 
+  // Optional code-proof Breeze receipts section (only when proofDir is provided)
+  let proofReceipts: CodeProofReceipt[] | null = null;
+  if (opts.proofDir) {
+    lines.push("## Formal-check receipts (code-proof)");
+    proofReceipts = readCodeProofReceipts(opts.proofDir);
+    if (proofReceipts === null) {
+      lines.push(`No readable \`.code-proof/breeze/\` receipts at \`${opts.proofDir}\`.`);
+    } else if (proofReceipts.length === 0) {
+      lines.push(`No Breeze run folders found under \`${opts.proofDir}\`.`);
+    } else {
+      lines.push(
+        "Scope: Breeze theorems cover only the hand-authored Lean encoding and spec under stated preconditions; equivalence to the source AST is not proved in Lean."
+      );
+      lines.push("");
+      lines.push("| Run | Lane | Claimed outcome | Frozen hash | Difftest | Ledger limits |");
+      lines.push("|---|---|---|---|---|---|");
+      for (const r of proofReceipts) {
+        const fh = r.frozenHash ? `\`${r.frozenHash.slice(0, 12)}\`` : "(none)";
+        const dt = r.difftest ? `${r.difftest.agreed} agreed / ${r.difftest.disagreed} disagreed` : "(not recorded)";
+        const lim = r.limits.length > 0 ? r.limits.join("; ") : "none recorded";
+        lines.push(`| \`${r.name}\` | ${r.lane} | ${r.claimedOutcome ?? "(unrecorded)"} | ${fh} | ${dt} | ${lim} |`);
+      }
+    }
+    lines.push("");
+  }
+
   // Sources
   lines.push("## Sources");
   lines.push(`- PR: ${cite(prUrl)}`);
@@ -290,6 +411,7 @@ export async function buildEvidencePack(prUrl: string, opts: EvidenceOptions = {
       review: reviewOk(reviewRes) ? { verdict: reviewRes.verdict, counts: reviewRes.counts, findings: reviewRes.findings } : { error: (reviewRes as { error: string }).error },
       protocol: issueProtocols,
       verify: verifyJson,
+      ...(opts.proofDir ? { proofReceipts } : {}),
     },
   };
 }

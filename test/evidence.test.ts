@@ -173,4 +173,34 @@ describe("evidence pack", () => {
     assert.equal((j.review as { verdict: string }).verdict, "HAS LIKELY-REAL");
     assert.ok(Array.isArray(j.protocol) && (j.protocol as unknown[]).length === 1);
   });
+
+  it("includes formatted code-proof Breeze receipts with explicit limits when proofDir is passed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evidence-proof-"));
+    const runDir = join(dir, ".code-proof", "breeze", "pacer-due");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "INPUT.md"), "- **Entry function**: `Pacer.due`\n- **SHA-256**: `" + "a".repeat(64) + "`\n");
+    writeFileSync(
+      join(runDir, "LEDGER.md"),
+      "| Construct | Class | Domain |\n|---|---|---|\n| `float` | `under` | integer timestamps |\n\n## Frozen\nfrozen: " + "b".repeat(64) + "\n"
+    );
+    writeFileSync(
+      join(runDir, "REPORT.md"),
+      "# Pacer.due — breeze lane: no bug found in the encoding\nagreed=507, disagreed=0\n"
+    );
+    const pack = await buildEvidencePack(PR, { proofDir: dir, deps });
+    assert.ok(pack.markdown.includes("## Formal-check receipts (code-proof)"));
+    assert.ok(pack.markdown.includes("equivalence to the source AST is not proved in Lean"));
+    assert.ok(pack.markdown.includes("`pacer-due`"));
+    assert.ok(pack.markdown.includes("bbbbbbbbbbbb"));
+    assert.ok(pack.markdown.includes("507 agreed / 0 disagreed"));
+    assert.ok(pack.markdown.includes("under: float (integer timestamps)"));
+    const receipts = (pack.json as { proofReceipts: unknown[] }).proofReceipts;
+    assert.equal(receipts.length, 1);
+  });
+
+  it("says so plainly when proofDir does not exist", async () => {
+    const pack = await buildEvidencePack(PR, { proofDir: "/nonexistent/code-proof-dir", deps });
+    assert.ok(pack.markdown.includes("No readable `.code-proof/breeze/` receipts"));
+  });
 });

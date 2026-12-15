@@ -1636,7 +1636,10 @@ async function cmdScout(args: string[]): Promise<void> {
  * issues into one markdown pack where every claim cites its source.
  */
 async function cmdEvidence(prUrl: string, args: string[]): Promise<void> {
-  const pack = await buildEvidencePack(prUrl, { verifyJsonPath: flagValue(args, "--verify-json") });
+  const pack = await buildEvidencePack(prUrl, {
+    verifyJsonPath: flagValue(args, "--verify-json"),
+    proofDir: flagValue(args, "--proof-dir"),
+  });
   const out = flagValue(args, "--out");
   if (args.includes("--json")) {
     console.log(JSON.stringify(pack.json, null, 2));
