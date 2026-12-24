@@ -494,6 +494,8 @@ Clearly marked: these are not shipped yet. (v0.15.0 moved two roadmap items into
 
 Full release history lives in [`CHANGELOG.md`](CHANGELOG.md).
 
+Built alongside [Xod](https://github.com/CloudCorpRecords/xod), the auto approver for AI agents.
+
 ## License
 
 MIT. See LICENSE.
